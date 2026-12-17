@@ -145,17 +145,26 @@ python -m src.main daily --skip-update
 
 每個人跑自己的一份，就有各自的分析；持股與設定檔都在 `.gitignore` 裡，不會被推上 GitHub。
 
-### 方式一：Fork 後用 GitHub Actions 自動產報告（不用開電腦）
+### 方式一：用 GitHub Actions 自動產報告（不用開電腦）
 
-1. Fork 這個 repo。**若要放入個人持股，請把 fork 設為 private**，因為公開 repo 的 Actions 報告 artifact 其他人也能下載。
-2. 到 fork 的 **Actions** 分頁啟用 workflow（fork 的排程預設是關閉的）。
-3. （選用，個人化報告）在 fork 的 Settings → Secrets and variables → Actions 新增：
+> **隱私警告（重要）**：公開 repo 的 fork **無法**改成 private，fork 一定是公開的。即使持股放在 Secrets，產生的報告與 CSV artifact 仍可能包含個人持倉，而且能讀該 repo 的人就能下載 artifact。因此：
+>
+> * **公開 fork / 公開 repo**：只跑公開資料或範例，**不要**設定含真實持股的 secret。
+> * **個人化報告（含真實持股）**：請用**獨立的私人 repo**（不是 fork），或留在本機執行。
+
+公開版（不含個人持股）：
+
+1. Fork 這個 repo，到 fork 的 **Actions** 分頁啟用 workflow（fork 的排程預設是關閉的）。
+2. 不要設定 `PORTFOLIO_CSV` / `SETTINGS_YAML` secret；報告只含股票池候選，沒有個人持股段落。
+3. 之後每天台北時間 07:30 自動執行，到 Actions 的該次執行頁面下載 `daily-report` artifact。也可以隨時用 **Run workflow** 手動觸發。
+
+私人版（個人化報告）：
+
+1. 建立一個新的 **private** repo，把本專案內容複製過去（例如 clone 本專案後 push 到你的私人 repo；不要用 fork，fork 無法設為 private）。
+2. 在私人 repo 的 Settings → Secrets and variables → Actions 新增：
    * `PORTFOLIO_CSV`：你的 `data/portfolio.csv` 完整內容（格式見 `data/portfolio.example.csv`）
    * `SETTINGS_YAML`：你的 `config/settings.yaml` 完整內容（現金、停損、權重等）
-   * 不設 secret 也能跑，報告只含股票池候選，沒有個人持股段落。
-4. 之後每天台北時間 07:30 自動執行，到 Actions 的該次執行頁面下載 `daily-report` artifact，裡面有 Markdown / HTML 報告與建議 CSV。也可以隨時用 **Run workflow** 手動觸發。
-
-注意：GitHub Actions 排程可能延遲數分鐘到數十分鐘，尖峰時段不保證準時。
+3. 啟用 Actions 後，每天台北時間 07:30 自動執行，報告 artifact 只有能讀該私人 repo 的人能下載。請勿邀請不信任的人加入該 repo。
 
 ### 方式二：本機執行
 
@@ -165,6 +174,7 @@ python -m src.main daily --skip-update
 
 * `config/settings.yaml`、`data/transactions.csv`、`data/portfolio.csv` 與產生的報告都已列入 `.gitignore`，請勿強制加入版控。
 * 分享報告給別人前，請先移除持股段落；股票池候選段落不含個人資料。
+* 公開 repo / 公開 fork 的 Actions artifact 任何能讀 repo 的人都能下載，真實持股只應放在本機或獨立私人 repo。
 
 ## 啟動 Streamlit Dashboard
 
