@@ -113,30 +113,58 @@ date,ticker,market,side,shares,price,fee,tax,currency,sector,note
 * 台股零股 10 股請填 `10`
 * 若不想使用交易流水帳，也可以複製 `data/portfolio.example.csv` 後手動維護 `data/portfolio.csv`
 
-## 建議每日執行流程
+## 每日執行流程
 
-每日更新與產出資料時，依序執行：
+一鍵跑完整個每日流程（更新匯率、股票池、價格、財報指標、綜合評分、建議與報告）：
 
 ```powershell
-python -m src.main build-portfolio
-python -m src.main build-universe
-python -m src.main update-data --force
-python -m src.main update-fundamentals
-python -m src.main screen
-python -m src.main recommend
-python -m src.main generate-report
+python -m src.main daily
 ```
 
-流程說明：
+想用快取資料快速重跑（不重新抓價格與財報）：
+
+```powershell
+python -m src.main daily --skip-update
+```
+
+也可以分步執行，方便除錯：
 
 | 指令 | 功能 |
 |---|---|
 | `build-portfolio` | 由 `transactions.csv` 產生 `portfolio.csv` |
 | `build-universe` | 合併預設股票池、watchlist 與持倉，產生本機 universe 快取 |
 | `update-data --force` | 更新台股 / 美股價格資料 |
-| `screen` | 產生 rule-based 股票篩選結果 |
+| `update-fundamentals` | 更新財報 / 基本面指標快取 |
+| `screen` | 產生技術面 + 基本面綜合篩選結果 |
 | `recommend` | 產生個人化建議 |
 | `generate-report` | 產生 Markdown / HTML 每日報告 |
+
+報告輸出在 `reports/`，建議明細在 `data/recommendations.csv`。
+
+## 分享給別人使用
+
+每個人跑自己的一份，就有各自的分析；持股與設定檔都在 `.gitignore` 裡，不會被推上 GitHub。
+
+### 方式一：Fork 後用 GitHub Actions 自動產報告（不用開電腦）
+
+1. Fork 這個 repo。**若要放入個人持股，請把 fork 設為 private**，因為公開 repo 的 Actions 報告 artifact 其他人也能下載。
+2. 到 fork 的 **Actions** 分頁啟用 workflow（fork 的排程預設是關閉的）。
+3. （選用，個人化報告）在 fork 的 Settings → Secrets and variables → Actions 新增：
+   * `PORTFOLIO_CSV`：你的 `data/portfolio.csv` 完整內容（格式見 `data/portfolio.example.csv`）
+   * `SETTINGS_YAML`：你的 `config/settings.yaml` 完整內容（現金、停損、權重等）
+   * 不設 secret 也能跑，報告只含股票池候選，沒有個人持股段落。
+4. 之後每天台北時間 07:30 自動執行，到 Actions 的該次執行頁面下載 `daily-report` artifact，裡面有 Markdown / HTML 報告與建議 CSV。也可以隨時用 **Run workflow** 手動觸發。
+
+注意：GitHub Actions 排程可能延遲數分鐘到數十分鐘，尖峰時段不保證準時。
+
+### 方式二：本機執行
+
+照上面「快速開始」填好自己的 `config/settings.yaml` 與持股（`data/transactions.csv` 或 `data/portfolio.csv`），每天執行 `python -m src.main daily`；想自動化可用 Windows 工作排程器、cron 或其他排程工具定時執行。
+
+### 隱私提醒
+
+* `config/settings.yaml`、`data/transactions.csv`、`data/portfolio.csv` 與產生的報告都已列入 `.gitignore`，請勿強制加入版控。
+* 分享報告給別人前，請先移除持股段落；股票池候選段落不含個人資料。
 
 ## 啟動 Streamlit Dashboard
 
