@@ -9,7 +9,9 @@ Daily Stock Advisor 是一套本地端台股 / 美股投資決策輔助系統。
 * 台股 / 美股價格更新
 * 交易流水帳產生目前持倉
 * 投資組合損益與權重分析
-* Rule-based 股票篩選器
+* Rule-based 股票篩選器（技術面）
+* 財報 / 基本面評分（ROE、成長、槓桿、自由現金流、P/E、P/B、殖利率），與技術面各佔 50% 綜合評分
+* 一鍵每日流程 `python -m src.main daily`，可交給排程器自動執行
 * 個人化買進 / 加碼 / 持有 / 減碼 / 賣出 / 觀察建議
 * 台幣 / 美元換算
 * 每日 Markdown / HTML 中文報告
@@ -119,6 +121,7 @@ date,ticker,market,side,shares,price,fee,tax,currency,sector,note
 python -m src.main build-portfolio
 python -m src.main build-universe
 python -m src.main update-data --force
+python -m src.main update-fundamentals
 python -m src.main screen
 python -m src.main recommend
 python -m src.main generate-report
@@ -410,6 +413,7 @@ Developer: Reload Window
 python -m src.main build-portfolio
 python -m src.main build-universe
 python -m src.main update-data --force
+python -m src.main update-fundamentals
 python -m src.main screen
 python -m src.main recommend
 python -m src.main generate-report

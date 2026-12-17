@@ -25,6 +25,12 @@ RECOMMENDATION_COLUMNS = [
     "unrealized_pnl_native",
     "unrealized_pnl_pct",
     "weight",
+    "technical_score",
+    "fundamental_score",
+    "fundamental_coverage",
+    "pe_ratio",
+    "roe",
+    "revenue_growth",
     "score",
     "signal",
     "action",
@@ -185,6 +191,7 @@ def recommend_holding(
         reasons.append("within max position limit")
 
     risks = _risk_reasons(screener_reason)
+    risks.extend(_fundamental_risks(screener_row))
     if stop_loss_triggered:
         risks.append("stop loss triggered")
     if weight > settings.max_position_weight:
@@ -205,6 +212,7 @@ def recommend_holding(
         unrealized_pnl_native=unrealized_pnl_native,
         unrealized_pnl_pct=unrealized_pnl_pct,
         weight=weight,
+        **_fundamental_fields(screener_row),
         score=score,
         signal=signal,
         action=action,
@@ -228,7 +236,7 @@ def recommend_candidate(
     current_price_native = _number(screener_row.get("close"), default=math.nan)
     current_price_twd = convert_price_to_twd(current_price_native, market, settings.usd_twd)
 
-    if score >= 85 and signal == "BUY":
+    if score >= 80 and signal == "BUY":
         action = "BUY"
         reason = _join_unique([screener_reason, "no current position", "high score candidate"])
     elif score >= 65:
@@ -249,6 +257,7 @@ def recommend_candidate(
     )
 
     risks = _risk_reasons(screener_reason)
+    risks.extend(_fundamental_risks(screener_row))
     risks.append("no current position")
     if insufficient_cash:
         risks.append("insufficient cash")
@@ -266,6 +275,7 @@ def recommend_candidate(
         unrealized_pnl_native=0.0,
         unrealized_pnl_pct=math.nan,
         weight=0.0,
+        **_fundamental_fields(screener_row),
         score=score,
         signal=signal,
         action=action,
@@ -275,6 +285,26 @@ def recommend_candidate(
         reason=reason,
         risk=_join_unique(risks),
     )
+
+
+def _fundamental_fields(row: dict[str, Any] | None) -> dict[str, Any]:
+    fields = {}
+    for column in (
+        "technical_score",
+        "fundamental_score",
+        "fundamental_coverage",
+        "pe_ratio",
+        "roe",
+        "revenue_growth",
+    ):
+        value = _value(row, column)
+        fields[column] = value if _not_nan(_number(value, default=math.nan)) else math.nan
+    return fields
+
+
+def _fundamental_risks(row: dict[str, Any] | None) -> list[str]:
+    text = _text(row, "fundamental_risk")
+    return [item.strip() for item in text.split(";") if item.strip()]
 
 
 def _portfolio_settings(settings: dict[str, Any]) -> PortfolioSettings:

@@ -15,6 +15,7 @@ except ImportError:  # pragma: no cover - dependency is listed in requirements.t
     yaml = None
 
 from src.data_providers import YFinanceProvider
+from src.data_providers.fundamentals_provider import FundamentalsProvider
 from src.portfolio import refresh_portfolio_current_prices
 from src.recommender import RecommendationPaths, generate_recommendations
 from src.report_generator import ReportPaths, generate_daily_report
@@ -33,6 +34,7 @@ TRANSACTIONS_PATH = DATA_DIR / "transactions.csv"
 PORTFOLIO_PATH = DATA_DIR / "portfolio.csv"
 SCREENER_RESULT_PATH = DATA_DIR / "screener_result.csv"
 RECOMMENDATIONS_PATH = DATA_DIR / "recommendations.csv"
+FUNDAMENTALS_PATH = DATA_DIR / "fundamentals.csv"
 
 
 def load_settings(path: Path = CONFIG_DIR / "settings.yaml") -> dict:
@@ -216,6 +218,7 @@ def command_screen(args: argparse.Namespace) -> int:
             price_dir=PRICE_DIR,
             output_path=SCREENER_RESULT_PATH,
             universe_dir=UNIVERSE_DIR,
+            fundamentals_path=FUNDAMENTALS_PATH,
         ),
     )
     if result.empty:
@@ -223,7 +226,7 @@ def command_screen(args: argparse.Namespace) -> int:
         return 1
 
     print(f"Wrote screener results to {SCREENER_RESULT_PATH}")
-    print(result[["ticker", "market", "name", "score", "signal", "reason"]].to_string(index=False))
+    print(result[["ticker", "market", "name", "technical_score", "fundamental_score", "score", "signal"]].to_string(index=False))
     return 0 if not (result["signal"] == "ERROR").all() else 1
 
 
@@ -263,6 +266,91 @@ def command_generate_report(args: argparse.Namespace) -> int:
     return 0
 
 
+
+
+def update_fx_rate(settings_path: Path = CONFIG_DIR / "settings.yaml") -> float | None:
+    """Refresh USD/TWD in settings.yaml from the TWD=X quote.
+
+    The example settings ship a stale round number; a daily report that
+    converts US holdings at last year's rate quietly misstates weights.
+    Failure keeps the existing value.
+    """
+
+    try:
+        provider = YFinanceProvider(cache_dir=PRICE_DIR)
+        data = provider.fetch_ohlcv("TWD=X", period="5d", force=True)
+        rate = float(data.iloc[-1]["Close"])
+        if not (20 < rate < 50):
+            return None
+        text = settings_path.read_text(encoding="utf-8")
+        lines = []
+        replaced = False
+        for line in text.splitlines():
+            if line.strip().startswith("USD_TWD:"):
+                indent = line[: len(line) - len(line.lstrip())]
+                lines.append(f"{indent}USD_TWD: {rate:.4f}")
+                replaced = True
+            else:
+                lines.append(line)
+        if replaced:
+            settings_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            print(f"Updated USD_TWD to {rate:.4f}")
+            return rate
+    except Exception as exc:  # noqa: BLE001 - keep stale rate on failure
+        print(f"Warning: could not refresh USD/TWD ({exc}); keeping settings value.")
+    return None
+
+
+def command_update_fundamentals(args: argparse.Namespace) -> int:
+    settings = load_settings(CONFIG_DIR / "settings.yaml")
+    tickers = args.tickers if getattr(args, "tickers", None) else collect_default_tickers()
+    cache_days = int(settings.get("fundamentals", {}).get("cache_days", 1))
+    provider = FundamentalsProvider(cache_path=FUNDAMENTALS_PATH, cache_days=cache_days)
+    frame, results = provider.update_tickers(tickers, force=getattr(args, "force", False))
+    for result in results:
+        suffix = f" ({result.message})" if result.message else ""
+        print(f"{result.ticker}: {result.status}{suffix}")
+    print(f"Wrote fundamentals for {len(frame)} tickers to {FUNDAMENTALS_PATH}")
+    return 0 if any(result.status in {"ok", "cached", "stale"} for result in results) else 1
+
+
+def command_daily(args: argparse.Namespace) -> int:
+    """One-command daily pipeline: universe -> prices -> fundamentals ->
+    screen -> recommend -> report.  Designed to be run by a scheduler
+    (cron / Muse) so the user never has to type the six steps."""
+
+    load_settings(CONFIG_DIR / "settings.yaml")
+    steps: list[tuple[str, int]] = []
+
+    if TRANSACTIONS_PATH.exists():
+        steps.append(("build-portfolio", command_build_portfolio(args)))
+    elif not PORTFOLIO_PATH.exists():
+        # No holdings yet: still produce candidate recommendations.
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(
+            columns=["ticker", "market", "shares", "avg_cost", "current_price", "sector", "note"]
+        ).to_csv(PORTFOLIO_PATH, index=False)
+        print(f"No portfolio found; wrote empty portfolio to {PORTFOLIO_PATH}")
+
+    steps.append(("build-universe", command_build_universe(args)))
+    if not getattr(args, "skip_update", False):
+        update_fx_rate()
+        update_args = argparse.Namespace(
+            tickers=None, period="1y", interval="1d", force=True
+        )
+        steps.append(("update-data", command_update_data(update_args)))
+        fund_args = argparse.Namespace(tickers=None, force=False)
+        steps.append(("update-fundamentals", command_update_fundamentals(fund_args)))
+
+    steps.append(("screen", command_screen(args)))
+    steps.append(("recommend", command_recommend(args)))
+    steps.append(("generate-report", command_generate_report(args)))
+
+    failed = [name for name, code in steps if code != 0]
+    print("Daily pipeline:", ", ".join(f"{name}={'ok' if code == 0 else code}" for name, code in steps))
+    return 1 if failed else 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Daily TW/US stock advisor CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -291,6 +379,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     generate_report = subparsers.add_parser("generate-report", help="Generate daily Markdown and HTML reports")
     generate_report.set_defaults(func=command_generate_report)
+
+    update_fundamentals = subparsers.add_parser(
+        "update-fundamentals", help="Download fundamental metrics (P/E, ROE, growth, leverage...)"
+    )
+    update_fundamentals.add_argument("--tickers", nargs="*", help="Optional tickers to update")
+    update_fundamentals.add_argument("--force", action="store_true", help="Ignore cache and redownload")
+    update_fundamentals.set_defaults(func=command_update_fundamentals)
+
+    daily = subparsers.add_parser(
+        "daily", help="Run the full daily pipeline in one command (for schedulers)"
+    )
+    daily.add_argument("--skip-update", action="store_true", help="Reuse cached prices/fundamentals")
+    daily.set_defaults(func=command_daily)
 
     return parser
 
