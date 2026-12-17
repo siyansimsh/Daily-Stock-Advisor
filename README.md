@@ -151,6 +151,8 @@ python -m src.main daily --skip-update
 >
 > * **公開 fork / 公開 repo**：只跑公開資料或範例，**不要**設定含真實持股的 secret。
 > * **個人化報告（含真實持股）**：請用**獨立的私人 repo**（不是 fork），或留在本機執行。
+>
+> workflow 內建防護：公開 repo 若偵測到 `PORTFOLIO_CSV` / `SETTINGS_YAML` secret，會在執行前直接停止，不會產生報告。
 
 公開版（不含個人持股）：
 
