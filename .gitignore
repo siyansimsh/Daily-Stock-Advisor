@@ -15,6 +15,7 @@ data/transactions.csv
 data/portfolio.csv
 data/recommendations.csv
 data/screener_result.csv
+data/fundamentals.csv
 
 data/prices/*.csv
 data/universe/*.csv

@@ -33,3 +33,13 @@ report:
   output_format:
     - markdown
     - html
+
+# Long-term default: technical trend and company fundamentals count equally.
+# Raise technical_weight for short-term trading, fundamental_weight for
+# buy-and-hold.  The fundamental weight is scaled by data coverage.
+scoring:
+  technical_weight: 0.5
+  fundamental_weight: 0.5
+
+fundamentals:
+  cache_days: 1

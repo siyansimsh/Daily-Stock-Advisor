@@ -8,6 +8,7 @@ from typing import Any
 
 import pandas as pd
 
+from src.fundamentals import FUNDAMENTAL_COLUMNS, combine_scores, score_fundamentals
 from src.indicators import add_indicators
 from src.universe_provider import UNIVERSE_COLUMNS, normalize_universe
 
@@ -16,6 +17,7 @@ RESULT_COLUMNS = [
     "ticker",
     "market",
     "name",
+    "sector",
     "close",
     "ma20",
     "ma60",
@@ -28,7 +30,10 @@ RESULT_COLUMNS = [
     "return_60d",
     "volatility",
     "max_drawdown",
+    "technical_score",
+    *FUNDAMENTAL_COLUMNS,
     "score",
+    "score_basis",
     "signal",
     "reason",
 ]
@@ -40,6 +45,7 @@ class ScreenerPaths:
     price_dir: Path
     output_path: Path
     universe_dir: Path | None = None
+    fundamentals_path: Path | None = None
 
 
 def load_universe(config_dir: str | Path) -> pd.DataFrame:
@@ -84,7 +90,16 @@ def screen_universe(
     """Screen all configured tickers and write the result CSV."""
 
     universe = load_universe_from_sources(paths.config_dir, paths.universe_dir)
-    rows = [screen_ticker(record, settings, paths.price_dir) for record in _dataframe_records(universe)]
+    fundamentals = load_fundamentals(paths.fundamentals_path)
+    rows = [
+        screen_ticker(
+            record,
+            settings,
+            paths.price_dir,
+            fundamental_row=fundamentals.get(str(record.get("ticker", "")).strip()),
+        )
+        for record in _dataframe_records(universe)
+    ]
     result = pd.DataFrame(rows, columns=RESULT_COLUMNS)
     result = result.sort_values(["score", "ticker"], ascending=[False, True], ignore_index=True)
 
@@ -93,10 +108,26 @@ def screen_universe(
     return result
 
 
+def load_fundamentals(path: str | Path | None) -> dict[str, dict[str, Any]]:
+    """Read data/fundamentals.csv (if present) keyed by ticker."""
+
+    if path is None or not Path(path).exists():
+        return {}
+    data = pd.read_csv(path)
+    if "ticker" not in data.columns:
+        return {}
+    return {
+        str(row["ticker"]).strip(): row
+        for row in data.to_dict("records")
+        if str(row.get("ticker", "")).strip()
+    }
+
+
 def screen_ticker(
     universe_row: dict[str, Any],
     settings: dict[str, Any],
     price_dir: str | Path,
+    fundamental_row: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     ticker = str(universe_row["ticker"]).strip()
     price_path = _price_path(Path(price_dir), ticker)
@@ -104,6 +135,7 @@ def screen_ticker(
         "ticker": ticker,
         "market": universe_row.get("market", ""),
         "name": universe_row.get("name", ""),
+        "sector": universe_row.get("sector", ""),
     }
 
     if not price_path.exists():
@@ -118,7 +150,42 @@ def screen_ticker(
         return _error_row(base, "no usable price rows")
 
     latest = indicators.iloc[-1]
-    score, signal, reason = score_latest(latest, settings)
+    technical_score, _tech_signal, tech_reason = score_latest(latest, settings)
+
+    fundamental = None
+    fundamental_fields: dict[str, Any] = {column: pd.NA for column in FUNDAMENTAL_COLUMNS}
+    if fundamental_row is not None:
+        fundamental = score_fundamentals(fundamental_row, sector=str(base["sector"]))
+        fundamental_fields = {
+            "fundamental_score": fundamental.score if fundamental.score is not None else pd.NA,
+            "fundamental_coverage": fundamental.coverage,
+            "profitability_score": fundamental.subscores.get("profitability"),
+            "growth_score": fundamental.subscores.get("growth"),
+            "financial_health_score": fundamental.subscores.get("financial_health"),
+            "valuation_score": fundamental.subscores.get("valuation"),
+            "pe_ratio": _number(fundamental_row.get("pe_ratio")),
+            "pb_ratio": _number(fundamental_row.get("pb_ratio")),
+            "roe": _number(fundamental_row.get("roe")),
+            "profit_margin": _number(fundamental_row.get("profit_margin")),
+            "operating_margin": _number(fundamental_row.get("operating_margin")),
+            "revenue_growth": _number(fundamental_row.get("revenue_growth")),
+            "earnings_growth": _number(fundamental_row.get("earnings_growth")),
+            "debt_to_equity": _number(fundamental_row.get("debt_to_equity")),
+            "current_ratio": _number(fundamental_row.get("current_ratio")),
+            "free_cash_flow": _number(fundamental_row.get("free_cash_flow")),
+            "dividend_yield": _number(fundamental_row.get("dividend_yield")),
+            "fundamental_reason": "; ".join(fundamental.reasons),
+            "fundamental_risk": "; ".join(fundamental.risks),
+        }
+
+    score, score_basis = combine_scores(technical_score, fundamental, settings)
+    rsi_value = _to_float(latest.get("RSI14"))
+    signal, guardrail_reason = _combined_signal(score, technical_score, fundamental, rsi_value)
+    reason = tech_reason
+    if fundamental is not None and fundamental.reasons:
+        reason = "; ".join([tech_reason, *fundamental.reasons])
+    if guardrail_reason:
+        reason = "; ".join([reason, guardrail_reason])
 
     return {
         **base,
@@ -134,7 +201,10 @@ def screen_ticker(
         "return_60d": _number(latest.get("Return_60D")),
         "volatility": _number(latest.get("Volatility_20D")),
         "max_drawdown": _number(latest.get("Max_Drawdown")),
+        "technical_score": technical_score,
+        **fundamental_fields,
         "score": score,
+        "score_basis": score_basis,
         "signal": signal,
         "reason": reason,
     }
@@ -238,6 +308,42 @@ def score_latest(latest: pd.Series, settings: dict[str, Any]) -> tuple[int, str,
     return score, signal, "; ".join(reasons) if reasons else "no rules passed"
 
 
+def _combined_signal(score, technical_score, fundamental, rsi):
+    """Signal from the blended score, with long-term guardrails.
+
+    A strong chart cannot make a fundamentally weak company a BUY, and a
+    great company with a broken chart is a WATCH (wait for entry), not a
+    chase.  Overbought RSI still caps the signal at WATCH.
+    """
+
+    fund_score = fundamental.score if fundamental is not None else None
+    fund_trusted = (
+        fund_score is not None
+        and fundamental is not None
+        and fundamental.coverage >= 0.4
+    )
+    if score >= 80 and (rsi is None or rsi <= 70):
+        signal = "BUY"
+    elif score >= 60:
+        signal = "WATCH"
+    elif score >= 40:
+        signal = "NEUTRAL"
+    else:
+        signal = "AVOID"
+
+    guardrail = ""
+    if signal == "BUY" and fund_trusted and fund_score is not None and fund_score < 50:
+        signal = "WATCH"
+        guardrail = "strong chart but weak fundamentals; not a long-term buy yet"
+    if signal == "BUY" and technical_score < 50:
+        signal = "WATCH"
+        guardrail = "strong fundamentals but weak trend; wait for a better entry"
+    if rsi is not None and rsi > 75 and signal == "BUY":
+        signal = "WATCH"
+        guardrail = "trend is strong but RSI is overbought; avoid chasing high"
+    return signal, guardrail
+
+
 def _price_path(price_dir: Path, ticker: str) -> Path:
     safe_ticker = ticker.replace("/", "_").replace("\\", "_")
     return price_dir / f"{safe_ticker}.csv"
@@ -258,7 +364,10 @@ def _error_row(base: dict[str, Any], reason: str) -> dict[str, Any]:
         "return_60d": pd.NA,
         "volatility": pd.NA,
         "max_drawdown": pd.NA,
+        "technical_score": 0,
+        **{column: pd.NA for column in FUNDAMENTAL_COLUMNS},
         "score": 0,
+        "score_basis": "",
         "signal": "ERROR",
         "reason": reason,
     }

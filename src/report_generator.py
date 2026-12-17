@@ -41,6 +41,11 @@ RISK_FLAGS = [
     "large drawdown risk",
     "insufficient cash",
     "stop loss triggered",
+    "high P/E valuation",
+    "earnings declining",
+    "revenue shrinking",
+    "high debt-to-equity",
+    "negative free cash flow",
 ]
 TEXT_TRANSLATIONS = {
     "close above MA20": "股價站上 MA20",
@@ -71,6 +76,25 @@ TEXT_TRANSLATIONS = {
     "position concentration risk": "持股集中風險",
     "insufficient cash": "現金不足",
     "stop loss triggered": "停損條件觸發",
+    "strong ROE": "ROE 強勁",
+    "negative ROE": "ROE 為負",
+    "negative profit margin": "淨利率為負",
+    "double-digit revenue growth": "營收雙位數成長",
+    "revenue shrinking": "營收衰退",
+    "earnings declining": "獲利衰退",
+    "high debt-to-equity": "負債權益比偏高",
+    "low leverage": "槓桿低、財務穩健",
+    "current ratio below 1": "流動比率低於 1",
+    "positive free cash flow": "自由現金流為正",
+    "negative free cash flow": "自由現金流為負",
+    "negative earnings (no P/E)": "獲利為負、無本益比",
+    "reasonable P/E": "本益比合理",
+    "high P/E valuation": "本益比估值偏高",
+    "healthy dividend yield": "殖利率健康",
+    "fundamental data unavailable": "財報資料不足",
+    "ETF: company fundamentals not applicable": "ETF 不適用個股財報評分",
+    "strong chart but weak fundamentals; not a long-term buy yet": "走勢強但基本面弱，尚非長期買進點",
+    "strong fundamentals but weak trend; wait for a better entry": "基本面強但走勢弱，等待較佳進場點",
 }
 
 PORTFOLIO_COLUMNS = {
@@ -89,7 +113,9 @@ PORTFOLIO_COLUMNS = {
 ACTION_COLUMNS = {
     "ticker": "股票代號",
     "name": "名稱",
-    "score": "分數",
+    "score": "綜合分數",
+    "technical_score": "技術分數",
+    "fundamental_score": "基本面分數",
     "action": "建議動作",
     "suggested_quantity": "建議股數",
     "suggested_price_range": "建議價格區間",
@@ -100,7 +126,9 @@ NEW_BUY_COLUMNS = {
     "ticker": "股票代號",
     "name": "名稱",
     "market": "市場",
-    "score": "分數",
+    "score": "綜合分數",
+    "technical_score": "技術分數",
+    "fundamental_score": "基本面分數",
     "suggested_quantity": "建議股數",
     "suggested_price_range": "建議價格區間",
     "reason": "原因",
@@ -121,6 +149,9 @@ NUMERIC_LABELS = {
     "未實現報酬率",
     "投資組合權重",
     "分數",
+    "綜合分數",
+    "技術分數",
+    "基本面分數",
     "持股數",
     "建議股數",
 }
@@ -609,7 +640,7 @@ def _format_table_values(data: pd.DataFrame, labels: dict[str, str]) -> pd.DataF
                     strict=False,
                 )
             ]
-        elif column in {"shares", "score", "suggested_quantity"}:
+        elif column in {"shares", "score", "technical_score", "fundamental_score", "suggested_quantity"}:
             result[column] = pd.to_numeric(result[column], errors="coerce").map(_format_quantity)
         elif column == "action":
             result[column] = result[column].fillna("").astype(str).map(_format_action_label)
