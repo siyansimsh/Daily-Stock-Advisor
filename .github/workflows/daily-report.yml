@@ -2,11 +2,11 @@ name: Daily Report
 
 # 07:30 Asia/Taipei = 23:30 UTC (previous day).
 # Forks: scheduled workflows are disabled by default; enable this
-# workflow in your fork's Actions tab. For a personalised report, add
-# your holdings as the PORTFOLIO_CSV secret (contents of
-# data/portfolio.csv) and optionally SETTINGS_YAML. Use a PRIVATE fork
-# if you add personal holdings: report artifacts of a public repo can
-# be downloaded by others.
+# workflow in your fork's Actions tab. WARNING: a fork of a public
+# repo cannot be made private, and report artifacts can be downloaded
+# by anyone who can read the repo. Only set the PORTFOLIO_CSV /
+# SETTINGS_YAML secrets in an independent PRIVATE repo (not a fork);
+# on a public repo/fork, run with public/example data only.
 on:
   schedule:
     - cron: "30 23 * * *"
