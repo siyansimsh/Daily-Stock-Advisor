@@ -7,6 +7,9 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Iterable, cast
 
+import json
+import urllib.request
+
 import pandas as pd
 
 try:
@@ -29,6 +32,63 @@ class DownloadResult:
     latest_close: float | None
     cache_path: Path
     message: str = ""
+
+def merge_price_frames(old: pd.DataFrame | None, new: pd.DataFrame) -> pd.DataFrame:
+    """Merge a fresh download with the existing cache, keyed by Date.
+
+    Rows only in the cache (e.g. previously backfilled trading days that
+    yfinance later drops again) are preserved; when both have a date the
+    fresh download wins. The result is trimmed to the download window so
+    the cache does not grow without bound.
+    """
+    if old is None or old.empty:
+        return new.sort_values("Date").reset_index(drop=True)
+    combined = pd.concat([old, new], ignore_index=True)
+    combined["Date"] = pd.to_datetime(combined["Date"]).dt.tz_localize(None)
+    combined = combined.drop_duplicates(subset=["Date"], keep="last")
+    combined = combined[combined["Date"] >= new["Date"].min()]
+    return combined.sort_values("Date").reset_index(drop=True)
+
+
+def find_missing_dates(
+    frame: pd.DataFrame, reference_dates: Iterable[pd.Timestamp], limit: int = 15
+) -> list[pd.Timestamp]:
+    """Reference trading days inside the frame's span that the frame lacks.
+
+    Only the most recent ``limit`` gaps are returned so a long suspension
+    does not trigger a flood of backfill requests.
+    """
+    if frame.empty:
+        return []
+    have = set(pd.to_datetime(frame["Date"]).dt.normalize())
+    start = min(have)
+    missing = sorted(
+        {pd.Timestamp(d).normalize() for d in reference_dates if pd.Timestamp(d).normalize() >= start}
+        - have
+    )
+    return missing[-limit:]
+
+
+def parse_twse_stock_day(payload: dict) -> pd.DataFrame:
+    """Parse a TWSE STOCK_DAY JSON payload into PRICE_COLUMNS rows."""
+    rows = []
+    for item in payload.get("data", []):
+        try:
+            roc_year, month, day = (int(part) for part in str(item[0]).split("/"))
+            rows.append(
+                {
+                    "Date": pd.Timestamp(year=roc_year + 1911, month=month, day=day),
+                    "Open": float(str(item[3]).replace(",", "")),
+                    "High": float(str(item[4]).replace(",", "")),
+                    "Low": float(str(item[5]).replace(",", "")),
+                    "Close": float(str(item[6]).replace(",", "")),
+                    "Adj Close": float(str(item[6]).replace(",", "")),
+                    "Volume": float(str(item[1]).replace(",", "")),
+                }
+            )
+        except (ValueError, IndexError):
+            continue
+    return pd.DataFrame(rows, columns=PRICE_COLUMNS)
 
 
 class YFinanceProvider:
@@ -60,6 +120,11 @@ class YFinanceProvider:
             return self._read_cache(cache_path)
 
         data = self._download(ticker=ticker, period=period, interval=interval)
+        if cache_path.exists():
+            try:
+                data = merge_price_frames(self._read_cache(cache_path), data)
+            except Exception:  # noqa: BLE001 - a corrupt cache must not block fresh data
+                pass
         self._write_cache(data, cache_path)
         return data
 
@@ -73,6 +138,7 @@ class YFinanceProvider:
         """Download or refresh all tickers and return per-ticker statuses."""
 
         results: list[DownloadResult] = []
+        frames: dict[str, pd.DataFrame] = {}
         for ticker in sorted({item.strip() for item in tickers if str(item).strip()}):
             cache_path = self.cache_path(ticker)
             try:
@@ -82,6 +148,7 @@ class YFinanceProvider:
                     interval=interval,
                     force=force,
                 )
+                frames[ticker] = data
                 latest = data.iloc[-1] if not data.empty else None
                 results.append(
                     DownloadResult(
@@ -94,6 +161,13 @@ class YFinanceProvider:
                     )
                 )
             except Exception as exc:  # noqa: BLE001 - CLI should report every ticker failure
+                # Keep the stale cache in play so gap detection/backfill
+                # can still repair it even when yfinance is flaky.
+                if cache_path.exists():
+                    try:
+                        frames[ticker] = self._read_cache(cache_path)
+                    except Exception:  # noqa: BLE001
+                        pass
                 results.append(
                     DownloadResult(
                         ticker=ticker,
@@ -105,7 +179,101 @@ class YFinanceProvider:
                         message=str(exc),
                     )
                 )
+        self._backfill_tw_gaps(frames, results)
         return results
+
+    def _backfill_tw_gaps(
+        self, frames: dict[str, pd.DataFrame], results: list[DownloadResult]
+    ) -> None:
+        """Fill missing TW trading days from the TWSE public API.
+
+        yfinance occasionally drops a whole day for TW ETFs while stocks
+        and the index have it; the hole distorts indicators. Reference
+        trading days are those present in at least half of the TW frames.
+        Unfilled gaps are reported in the result message, never invented.
+        """
+        tw = {t: f for t, f in frames.items() if t.endswith(".TW") and not f.empty}
+        if len(tw) < 2:
+            return
+        counts: dict[pd.Timestamp, int] = {}
+        for frame in tw.values():
+            for d in set(pd.to_datetime(frame["Date"]).dt.normalize()):
+                counts[d] = counts.get(d, 0) + 1
+        reference = [d for d, c in counts.items() if c >= max(2, len(tw) // 2)]
+        by_ticker = {r.ticker: i for i, r in enumerate(results)}
+        for ticker, frame in tw.items():
+            missing = find_missing_dates(frame, reference)
+            if not missing:
+                continue
+            filled_rows, unfilled = self._fetch_twse_rows(ticker, missing)
+            note_parts = []
+            if not filled_rows.empty:
+                merged = pd.concat([frame, filled_rows], ignore_index=True)
+                merged["Date"] = pd.to_datetime(merged["Date"]).dt.tz_localize(None)
+                merged = (
+                    merged.drop_duplicates(subset=["Date"], keep="last")
+                    .sort_values("Date")
+                    .reset_index(drop=True)
+                )
+                self._write_cache(merged, self.cache_path(ticker))
+                frames[ticker] = merged
+                got = sorted(set(pd.to_datetime(filled_rows["Date"]).dt.date))
+                note_parts.append(f"backfilled {', '.join(str(d) for d in got)} from TWSE")
+                idx = by_ticker.get(ticker)
+                if idx is not None:
+                    r = results[idx]
+                    latest = merged.iloc[-1]
+                    results[idx] = DownloadResult(
+                        ticker=r.ticker, status=r.status, rows=len(merged),
+                        latest_date=str(latest["Date"].date()),
+                        latest_close=float(latest["Close"]),
+                        cache_path=r.cache_path, message=r.message,
+                    )
+            if unfilled:
+                note_parts.append(
+                    "unfilled gaps: " + ", ".join(str(d.date()) for d in unfilled)
+                )
+            idx = by_ticker.get(ticker)
+            if idx is not None and note_parts:
+                r = results[idx]
+                results[idx] = DownloadResult(
+                    ticker=r.ticker, status=r.status, rows=r.rows,
+                    latest_date=r.latest_date, latest_close=r.latest_close,
+                    cache_path=r.cache_path,
+                    message="; ".join(filter(None, [r.message, *note_parts])),
+                )
+
+    def _fetch_twse_rows(
+        self, ticker: str, missing: list[pd.Timestamp]
+    ) -> tuple[pd.DataFrame, list[pd.Timestamp]]:
+        stock_no = ticker.removesuffix(".TW")
+        wanted = {d.normalize() for d in missing}
+        collected: list[pd.DataFrame] = []
+        for month_start in sorted({d.replace(day=1) for d in wanted}):
+            url = (
+                "https://www.twse.com.tw/exchangeReport/STOCK_DAY"
+                f"?response=json&date={month_start:%Y%m%d}&stockNo={stock_no}"
+            )
+            try:
+                request = urllib.request.Request(
+                    url, headers={"User-Agent": "Mozilla/5.0"}
+                )
+                with urllib.request.urlopen(request, timeout=20) as response:
+                    payload = json.load(response)
+                rows = parse_twse_stock_day(payload)
+            except Exception:  # noqa: BLE001 - reported as unfilled below
+                continue
+            if not rows.empty:
+                collected.append(
+                    rows[pd.to_datetime(rows["Date"]).dt.normalize().isin(wanted)]
+                )
+        filled = (
+            pd.concat(collected, ignore_index=True)
+            if collected
+            else pd.DataFrame(columns=PRICE_COLUMNS)
+        )
+        got = set(pd.to_datetime(filled["Date"]).dt.normalize()) if not filled.empty else set()
+        return filled, sorted(wanted - got)
 
     def _download(self, ticker: str, period: str, interval: str) -> pd.DataFrame:
         yf_module = yf
