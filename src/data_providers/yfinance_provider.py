@@ -115,6 +115,13 @@ class YFinanceProvider:
         if not ticker:
             raise ValueError("ticker must not be empty")
 
+        # The on-disk cache is daily bars keyed only by ticker. A non-daily
+        # request must neither read it (wrong bar size) nor merge into /
+        # overwrite it (mixing bar sizes corrupts every downstream
+        # indicator), so non-daily downloads bypass the cache entirely.
+        if interval != "1d":
+            return self._download(ticker=ticker, period=period, interval=interval)
+
         cache_path = self.cache_path(ticker)
         if cache_path.exists() and not force and self._cache_is_fresh(cache_path):
             return self._read_cache(cache_path)
@@ -179,7 +186,10 @@ class YFinanceProvider:
                         message=str(exc),
                     )
                 )
-        self._backfill_tw_gaps(frames, results)
+        # TWSE backfill rows are daily bars; only daily frames may be
+        # gap-filled and written back to the daily cache.
+        if interval == "1d":
+            self._backfill_tw_gaps(frames, results)
         return results
 
     def _backfill_tw_gaps(

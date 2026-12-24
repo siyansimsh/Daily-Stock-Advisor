@@ -82,6 +82,50 @@ def test_normalize_info_converts_percent_style_fields():
     assert row["dividend_yield"] == 0.032
 
 
+def test_normalize_info_drops_unit_mismatched_pb_and_fixes_low_yield():
+    # B-share price over A-share book value: P/B ~0.001 while
+    # P/E x ROE implies ~1.7. Dividend yield in percent points.
+    row = normalize_info(
+        "BRK-B",
+        {
+            "trailingPE": 16.2,
+            "priceToBook": 0.00109,
+            "returnOnEquity": 0.1057,
+            "dividendYield": 0.33,
+        },
+    )
+    assert row["pb_ratio"] is None
+    assert row["dividend_yield"] == 0.0033
+
+    # USD ADR price over TWD book value: P/B ~67 vs implied ~9.8.
+    row = normalize_info(
+        "TSM",
+        {"trailingPE": 23.4, "priceToBook": 67.2, "returnOnEquity": 0.4186},
+    )
+    assert row["pb_ratio"] is None
+
+    # A genuinely high P/B consistent with P/E x ROE is kept, and a
+    # high-but-plausible fractional yield is not rescaled.
+    row = normalize_info(
+        "AAPL",
+        {
+            "trailingPE": 38.2,
+            "priceToBook": 44.4,
+            "returnOnEquity": 1.42,
+            "dividendYield": 0.12,
+        },
+    )
+    assert row["pb_ratio"] == 44.4
+    assert row["dividend_yield"] == 0.12
+
+
+def test_scoring_skips_unit_mismatched_pb_from_stale_cache():
+    metrics = dict(STRONG, pe_ratio=16.2, pb_ratio=0.00109, roe=0.1057)
+    result = score_fundamentals(metrics)
+    without_pb = score_fundamentals(dict(metrics, pb_ratio=None))
+    assert result.subscores["valuation"] == without_pb.subscores["valuation"]
+
+
 def test_provider_caches_and_keeps_stale_row_on_failure(tmp_path):
     cache = tmp_path / "fundamentals.csv"
     calls = {"count": 0}

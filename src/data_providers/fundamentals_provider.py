@@ -80,11 +80,36 @@ def normalize_info(ticker: str, info: dict[str, Any]) -> dict[str, Any]:
     if isinstance(de, (int, float)) and de > 10:
         row["debt_to_equity"] = de / 100.0
 
-    # dividendYield is normally a fraction (0.032 == 3.2%); guard against
-    # percent-style values.
+    # dividendYield is normally a fraction (0.032 == 3.2%), but some
+    # tickers report percent points instead (0.33 == 0.33%). A fraction
+    # above 0.15 would be a >15% yield, so treat anything larger as
+    # percent points; this also catches low yielders the old >0.5
+    # threshold missed.
     dy = row.get("dividend_yield")
-    if isinstance(dy, (int, float)) and dy > 0.5:
+    if isinstance(dy, (int, float)) and dy > 0.15:
         row["dividend_yield"] = dy / 100.0
+
+    # priceToBook can mix share classes or currencies (e.g. a B-share
+    # price over A-share book value, or a USD ADR price over TWD book
+    # value), producing values orders of magnitude off. Cross-check with
+    # the identity P/B ~= P/E x ROE and drop P/B when it is wildly
+    # inconsistent; valuation then rests on P/E alone instead of a
+    # fabricated-looking bargain or bubble. The P/E and ROE ranges keep
+    # the identity meaningful (near-zero earnings break it).
+    pe = row.get("pe_ratio")
+    pb = row.get("pb_ratio")
+    roe = row.get("roe")
+    if (
+        isinstance(pe, (int, float))
+        and isinstance(pb, (int, float))
+        and isinstance(roe, (int, float))
+        and 3 <= pe <= 60
+        and 0.02 <= roe <= 2
+        and pb > 0
+    ):
+        implied_pb = pe * roe
+        if pb < implied_pb / 4 or pb > implied_pb * 4:
+            row["pb_ratio"] = None
 
     row["fetched_at"] = datetime.now().isoformat(timespec="seconds")
     row["status"] = "ok"

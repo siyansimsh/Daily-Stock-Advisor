@@ -258,6 +258,19 @@ def _valuation(metrics, reasons, risks) -> float | None:
             elif pe > 40:
                 risks.append("high P/E valuation")
     pb = _num(metrics.get("pb_ratio"))
+    # Guard against unit-mismatched P/B values that may already sit in a
+    # cache: P/B should roughly equal P/E x ROE. Skip P/B when it is
+    # wildly inconsistent rather than scoring a data error.
+    roe = _num(metrics.get("roe"))
+    if (
+        pb is not None
+        and pe is not None
+        and roe is not None
+        and 3 <= pe <= 60
+        and 0.02 <= roe <= 2
+        and (pb < pe * roe / 4 or pb > pe * roe * 4)
+    ):
+        pb = None
     if pb is not None and pb > 0:
         parts.append((_band(pb, [(1.0, 90), (2.0, 75), (4.0, 55), (8.0, 30), (15.0, 15)], invert=True), 0.4))
     return _weighted(parts)
