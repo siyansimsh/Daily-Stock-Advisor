@@ -1,6 +1,7 @@
 import pandas as pd
 
 from src.data_providers.yfinance_provider import (
+    YFinanceProvider,
     find_missing_dates,
     merge_price_frames,
     parse_twse_stock_day,
@@ -56,3 +57,38 @@ def test_parse_twse_stock_day():
     assert str(rows["Date"].iloc[0].date()) == "2026-12-21"
     assert rows["Close"].iloc[0] == 93.15
     assert rows["Volume"].iloc[0] == 137785525
+
+
+def test_non_daily_fetch_bypasses_daily_cache(tmp_path, monkeypatch):
+    provider = YFinanceProvider(cache_dir=tmp_path)
+    daily = frame([("2026-12-18", 90.0), ("2026-12-21", 93.15), ("2026-12-22", 90.45)])
+    cache_path = provider.cache_path("0050.TW")
+    daily.to_csv(cache_path, index=False, date_format="%Y-%m-%d")
+    before = cache_path.read_text()
+
+    weekly = frame([("2026-12-14", 88.0), ("2026-12-21", 90.45)])
+    monkeypatch.setattr(provider, "_download", lambda **kwargs: weekly)
+
+    # Even with force=True (the Codex review case) and a fresh daily cache,
+    # a weekly request returns only weekly bars and leaves the daily
+    # cache byte-for-byte untouched.
+    for force in (False, True):
+        got = provider.fetch_ohlcv("0050.TW", interval="1wk", force=force)
+        assert [str(d.date()) for d in got["Date"]] == ["2026-12-14", "2026-12-21"]
+        assert cache_path.read_text() == before
+
+
+def test_non_daily_update_does_not_backfill_into_daily_cache(tmp_path, monkeypatch):
+    provider = YFinanceProvider(cache_dir=tmp_path)
+    weekly = frame([("2026-12-14", 88.0), ("2026-12-21", 90.45)])
+    monkeypatch.setattr(provider, "_download", lambda **kwargs: weekly)
+    backfill_calls = []
+    monkeypatch.setattr(
+        provider, "_backfill_tw_gaps", lambda *args: backfill_calls.append(args)
+    )
+
+    results = provider.update_tickers(["0050.TW", "0052.TW"], interval="1wk", force=True)
+
+    assert [r.status for r in results] == ["ok", "ok"]
+    assert backfill_calls == []
+    assert list(tmp_path.glob("*.csv")) == []
